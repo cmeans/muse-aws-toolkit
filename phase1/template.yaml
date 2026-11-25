@@ -1,0 +1,355 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Muse scoped starter, Phase 1 (revision 2.4 draft, 2026-11-24): read-only
+  observability front door. A bearer-token Lambda (muse-observer-frontdoor)
+  whose execution role (muse-observer) is read-only and resource-scoped per
+  the approved Phase 1 proposal, revised after independent review.
+  No S3 object access,
+  no IAM writes, no Secrets Manager / SSM / KMS. Deploy with
+  `aws cloudformation package` (the handler exceeds the inline ZipFile
+  limit — sources conflict on that limit, 4,096 characters vs 4 MB, and
+  packaging avoids the question — so the code is packaged to S3; see README).
+
+Parameters:
+  TokenSha256:
+    Type: String
+    NoEcho: true
+    Description: >-
+      Lowercase hex SHA-256 of the front-door bearer token. Generate the
+      token locally at deploy time; only this hash enters the template.
+    AllowedPattern: "^[0-9a-f]{64}$"
+    ConstraintDescription: Must be 64 lowercase hex characters.
+  AlertEmail:
+    Type: String
+    Description: >-
+      Email address for the AWS Budgets alerts. Required - there is no
+      default; pass the operator's own address at deploy time.
+    AllowedPattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$"
+    ConstraintDescription: Must be an email address.
+  BlobBucketName:
+    Type: String
+    Default: ""
+    Description: >-
+      Name (not ARN) of the blob-store bucket whose configuration the
+      observer may read. Empty means no blob bucket is in scope.
+  TerraformStateBucketName:
+    Type: String
+    Default: ""
+    Description: >-
+      Name (not ARN) of the Terraform state bucket whose configuration
+      the observer may read. Empty means not in scope.
+  PackageBucketName:
+    Type: String
+    Default: ""
+    Description: >-
+      Name (not ARN) of the CloudFormation package-artifacts bucket
+      whose configuration the observer may read. Empty means not in
+      scope.
+
+Conditions:
+  HasBlobBucket: !Not [!Equals [!Ref BlobBucketName, ""]]
+  HasTerraformStateBucket: !Not [!Equals [!Ref TerraformStateBucketName, ""]]
+  HasPackageBucket: !Not [!Equals [!Ref PackageBucketName, ""]]
+  HasAnyBucket: !Or [!Condition HasBlobBucket, !Condition HasTerraformStateBucket, !Condition HasPackageBucket]
+
+Resources:
+  ObserverLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/muse-observer-frontdoor
+      RetentionInDays: 90
+      Tags:
+        - Key: project
+          Value: muse-starter
+        - Key: phase
+          Value: "1"
+
+  ObserverRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: muse-observer
+      Description: Read-only observability role for Muse (Phase 1). No writes outside its own log group.
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Tags:
+        - Key: project
+          Value: muse-starter
+        - Key: phase
+          Value: "1"
+      Policies:
+        - PolicyName: muse-observer-readonly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # The Lambda's own log group: the one write in this policy,
+              # required for the function to run at all.
+              - Sid: OwnLogGroupWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/muse-observer-frontdoor:*"
+              # NOTE: sts:GetCallerIdentity is deliberately NOT granted.
+              # It requires no permissions and succeeds even under an
+              # explicit deny (STS API reference), so a grant would be
+              # decoration. The handler still offers the action: it proves
+              # the function runs and reports the role it assumed.
+              # Logs actions with NO resource type in the Service
+              # Authorization Reference — they can only be granted on "*".
+              # They return metadata (group names, query status/history).
+              # DescribeQueries can reveal other queries' strings and log
+              # groups in its results; the handler still requires an
+              # in-scope logGroupName parameter before calling it.
+              - Sid: LogsReadUnscoped
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogGroups
+                  - logs:StopQuery
+                  - logs:DescribeQueries
+                Resource: "*"
+              # Scoped logs reads. Log-stream-level actions (GetLogEvents)
+              # are authorised against log-stream ARNs of the form
+              # log-group:NAME:log-stream:X; the pattern log-group:NAME:*
+              # matches those (verified against the CloudWatch Logs
+              # permissions reference, 2026-11-23).
+              - Sid: LogsReadScoped
+                Effect: Allow
+                Action:
+                  - logs:DescribeLogStreams
+                  - logs:GetLogEvents
+                  - logs:FilterLogEvents
+                  - logs:StartQuery
+                  - logs:GetQueryResults
+                Resource:
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/handoff-blob-store:*"
+                  - !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/muse-*:*"
+              # CloudWatch metrics/alarms reads do not support
+              # resource-level permissions; metadata and metric data only.
+              - Sid: MetricsAndAlarmsRead
+                Effect: Allow
+                Action:
+                  - cloudwatch:ListMetrics
+                  - cloudwatch:GetMetricData
+                  - cloudwatch:GetMetricStatistics
+                  - cloudwatch:DescribeAlarms
+                  - cloudwatch:DescribeAlarmHistory
+                Resource: "*"
+              # Scoped Lambda reads. lambda:GetFunction is deliberately
+              # ABSENT (Chris's decision, 2026-11-23): what it alone adds
+              # is a presigned code-download URL. The FunctionConfiguration
+              # shapes returned here do carry environment variables; the
+              # handler redacts Environment (names only) before replying.
+              - Sid: LambdaReadScoped
+                Effect: Allow
+                Action:
+                  - lambda:GetFunctionConfiguration
+                  - lambda:ListVersionsByFunction
+                  - lambda:ListAliases
+                  - lambda:GetFunctionUrlConfig
+                Resource:
+                  - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:handoff-blob-store"
+                  - !Sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:muse-*"
+              # ListFunctions does not support resource-level permissions;
+              # it returns function metadata only.
+              - Sid: LambdaListOnly
+                Effect: Allow
+                Action: lambda:ListFunctions
+                Resource: "*"
+              - Sid: CloudFormationReadScoped
+                Effect: Allow
+                Action:
+                  - cloudformation:DescribeStacks
+                  - cloudformation:DescribeStackEvents
+                  - cloudformation:DescribeStackResources
+                  - cloudformation:GetTemplateSummary
+                Resource:
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/s3-blob-store*/*"
+                  - !Sub "arn:aws:cloudformation:${AWS::Region}:${AWS::AccountId}:stack/muse-*/*"
+              - Sid: CloudFormationListOnly
+                Effect: Allow
+                Action: cloudformation:ListStacks
+                Resource: "*"
+              # IAM read: only about this role and muse-* managed policies.
+              - Sid: IamSelfRead
+                Effect: Allow
+                Action:
+                  - iam:GetRole
+                  - iam:GetRolePolicy
+                  - iam:ListAttachedRolePolicies
+                  - iam:ListRolePolicies
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:role/muse-observer"
+              - Sid: IamPolicyRead
+                Effect: Allow
+                Action:
+                  - iam:GetPolicy
+                  - iam:GetPolicyVersion
+                Resource: !Sub "arn:aws:iam::${AWS::AccountId}:policy/muse-*"
+              # Cost Explorer / Budgets reads are account-level by design
+              # (no resource-level permissions exist). Budgets here are
+              # account-wide safety ceilings, not Phase-1-only measures.
+              - Sid: CostRead
+                Effect: Allow
+                Action:
+                  - ce:GetCostAndUsage
+                  - ce:GetCostForecast
+                  - ce:GetDimensionValues
+                  - ce:GetTags
+                  - budgets:ViewBudget
+                  - budgets:DescribeBudgetActionsForAccount
+                Resource: "*"
+              # Bucket configuration ONLY. Deliberately absent:
+              # s3:ListBucket (would permit listing the blob bucket's keys,
+              # breaking its by-label, no-list design) and every S3 object
+              # action (GetObject / PutObject / DeleteObject). The whole
+              # statement is conditional on at least one bucket being
+              # named: with none named, every Resource entry below would
+              # resolve to AWS::NoValue and leave an empty Resource list,
+              # which IAM rejects as a malformed policy.
+              - !If
+                - HasAnyBucket
+                - Sid: BucketConfigRead
+                  Effect: Allow
+                  Action:
+                    - s3:GetBucketVersioning
+                    - s3:GetBucketPublicAccessBlock
+                    - s3:GetEncryptionConfiguration
+                    - s3:GetBucketPolicy
+                    - s3:GetBucketTagging
+                  Resource:
+                    - !If [HasBlobBucket, !Sub "arn:aws:s3:::${BlobBucketName}", !Ref "AWS::NoValue"]
+                    - !If [HasTerraformStateBucket, !Sub "arn:aws:s3:::${TerraformStateBucketName}", !Ref "AWS::NoValue"]
+                    - !If [HasPackageBucket, !Sub "arn:aws:s3:::${PackageBucketName}", !Ref "AWS::NoValue"]
+                - !Ref "AWS::NoValue"
+
+  FrontDoorFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: ObserverLogGroup
+    Properties:
+      FunctionName: muse-observer-frontdoor
+      Description: Read-only observability front door for Muse. Bearer-token auth; fail-closed allow-list in code.
+      Runtime: python3.12
+      Handler: handler.handler
+      Role: !GetAtt ObserverRole.Arn
+      Timeout: 30
+      MemorySize: 256
+      # NOTE: no ReservedConcurrentExecutions. This account's Lambda
+      # concurrency limit is 10 and reserving any breaches the unreserved
+      # minimum of 10 (the same blocker recorded for the s3-blob-store).
+      # Chris's decision (2026-11-23): Chris requests a limit increase;
+      # afterwards reserved concurrency is set on handoff-blob-store first
+      # (in its own Terraform), then revisited here.
+      Environment:
+        Variables:
+          TOKEN_SHA256: !Ref TokenSha256
+          # Comma-separated bucket names the handler may read config
+          # from; empty segments (unset parameters) are ignored, and
+          # if all three are empty the handler rejects every bucket
+          # action (fail closed).
+          OBSERVER_ALLOWED_BUCKETS: !Sub "${BlobBucketName},${TerraformStateBucketName},${PackageBucketName}"
+      Tags:
+        - Key: project
+          Value: muse-starter
+        - Key: phase
+          Value: "1"
+      # `aws cloudformation package` replaces this local path with the
+      # uploaded zip's S3 location. The zip's root is src/handler.py, so
+      # Handler handler.handler is correct (the index.handler rule applies
+      # only to inline ZipFile code).
+      Code: src
+
+  FrontDoorUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt FrontDoorFunction.Arn
+      AuthType: NONE
+
+  FrontDoorUrlPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FrontDoorFunction
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionUrlAuthType: NONE
+
+  # Required since October 2025: new function URLs need lambda:InvokeFunction
+  # as well as lambda:InvokeFunctionUrl (Lambda docs, urls-auth). The
+  # InvokedViaFunctionUrl condition confines it to calls via the URL.
+  FrontDoorInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref FrontDoorFunction
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      InvokedViaFunctionUrl: true
+
+  StarterBudgetAlert:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: muse-starter-alert-5
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 5
+          Unit: USD
+      ResourceTags:
+        - Key: project
+          Value: muse-starter
+        - Key: phase
+          Value: "1"
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+  StarterBudgetCeiling:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        BudgetName: muse-starter-ceiling-10
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: 10
+          Unit: USD
+      ResourceTags:
+        - Key: project
+          Value: muse-starter
+        - Key: phase
+          Value: "1"
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref AlertEmail
+
+Outputs:
+  FrontDoorUrl:
+    Description: Muse observer front-door URL (non-secret; the bearer token is the secret and is not an output).
+    Value: !GetAtt FrontDoorUrl.FunctionUrl
+  ObserverRoleArn:
+    Value: !GetAtt ObserverRole.Arn
+  FrontDoorFunctionName:
+    Value: !Ref FrontDoorFunction
