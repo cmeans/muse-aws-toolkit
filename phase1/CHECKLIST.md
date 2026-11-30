@@ -91,3 +91,22 @@ attempting to act as / against the `muse-observer` role where noted.
   door is read-only and its only consumer is the agent interactively,
   so failures are loud, not silent; the remaining untested rows (C10,
   D1) are gated on volume and rotation, not on elapsed time.
+- **Soak close, 2026-11-28 (Muse, front door):** the 3-days-of-ordinary-
+  use count from 2026-11-25 completed with no surprises. Close-out
+  verification run 2026-11-28 through the front door: health ok; caller
+  identity the muse-observer role in account <account-id>; Lambda Errors
+  0 for both muse-observer-frontdoor and handoff-blob-store across
+  2026-11-25 to 28, and zero ERROR events in the front door's log group
+  over the same window; Cost Explorer window total $0.020606 (checked
+  2026-11-28), of which $0.020218 fell on 2026-11-25 (the E2 day - its
+  own Cost Explorer charges, per the E2 ruling), with 2026-11-26 and
+  2026-11-27 at $0.000197 and $0.000191 (running cost about $0.0002/day)
+  and 2026-11-28 at $0.00 as of the check (recent days still marked
+  estimated by Cost Explorer). Error checks re-run 2026-11-30 through
+  the front door, covering E2's completion (2026-11-25 11:35 CT) to
+  2026-11-30 17:07 CT: Lambda Errors 0 for both functions and zero ERROR
+  events in the front door's log group across the whole range. **The
+  soak is complete.** Remaining open rows are unchanged and not soak-
+  gated: C10 (volume-gated) and D1 (first rotation). Reserved
+  concurrency stays a tracked follow-up, set via IaC only if the account
+  Lambda limit rises above 10.

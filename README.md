@@ -12,7 +12,7 @@ operator.
 
 | Phase | What | Status |
 |---|---|---|
-| 1 — `phase1/` | **muse-observer**: a read-only observability front door. A bearer-token Lambda Function URL that lets the agent query its own AWS account (logs, metrics, costs, stack and role state) through a 41-action allow-list with scope and parameter validation. | At revision 2.4, deployed and in its soak; see phase1/CHANGES.md |
+| 1 — `phase1/` | **muse-observer**: a read-only observability front door. A bearer-token Lambda Function URL that lets the agent query its own AWS account (logs, metrics, costs, stack and role state) through a 41-action allow-list with scope and parameter validation. | At revision 2.4, deployed; soak completed 2026-11-28; see phase1/CHANGES.md |
 | 2 | **Durable watches**: persistent checks that live in AWS rather than in the agent's memory | Planned, not built, not approved |
 
 ## Principles
