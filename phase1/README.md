@@ -77,6 +77,20 @@ Deliberate exclusions:
 
 ## Deploy (the operator, in CloudShell — the blob-store pattern)
 
+**Before you start.** The only prerequisite is an AWS account
+([free to create](https://aws.amazon.com/free/)) and an email
+address for the budget alerts. Sign in as an IAM user with
+administrator access, not the root user: CloudShell needs
+administrator access (or the `AWSCloudShellFullAccess` policy) to
+open, and the deploy creates IAM roles
+([CloudShell and IAM identities](https://docs.aws.amazon.com/cloudshell/latest/userguide/sec-auth-with-identities.html)).
+The commands below run in
+[AWS CloudShell](https://console.aws.amazon.com/cloudshell/) — a
+browser-based shell built into the AWS console, with nothing to
+install ([CloudShell getting started](https://docs.aws.amazon.com/cloudshell/latest/userguide/getting-started.html)).
+The front-door token is generated in step 1 of the deploy itself,
+so there is nothing to prepare in advance.
+
 **Step 0 — get the files into CloudShell.** This phase lives in the
 `muse-aws-toolkit` repo (`phase1/` folder): clone it, or `git pull`
 if it is already there, and work from the folder containing
